@@ -17,9 +17,8 @@ const getCompanyDetails = (email) => {
 };
 
 const generateToken = (user) => {
-  if (!process.env.Secret_key) {
-    console.error("FATAL ERROR: Secret_key is not defined.");
-    return null;
+  if (!process.env.JWT_SECRET || process.env.JWT_SECRET.length < 32) {
+    throw new Error("JWT_SECRET must be configured with at least 32 characters.");
   }
   return jwt.sign(
     { 
@@ -29,7 +28,7 @@ const generateToken = (user) => {
       name: user.name,
       tenantCompany: user.tenantCompany 
     },
-    process.env.Secret_key,
+    process.env.JWT_SECRET,
     { expiresIn: "7d" }
   );
 };
@@ -37,13 +36,13 @@ const generateToken = (user) => {
 // POST /api/auth/register  — User signs up or Admin registers a new employee
 async function register(req, res) {
   try {
-    const { name, email, password, role, phone } = req.body;
-    
-    if (!name?.trim() || !email?.trim() || !password?.trim()) {
-      return res.status(400).json({ message: "Name, email and password are required." });
+    const { name, email, password, phone } = req.body || {};
+    const emailLower = typeof email === "string" ? email.trim().toLowerCase() : "";
+    if (typeof name !== "string" || name.trim().length < 2 || name.trim().length > 100 ||
+        !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailLower) ||
+        typeof password !== "string" || password.length < 12 || password.length > 128) {
+      return res.status(400).json({ message: "Provide a valid name, email and a password of 12–128 characters." });
     }
-
-    const emailLower = email.toLowerCase().trim();
     const exists = await User.findOne({ email: emailLower });
     if (exists) return res.status(409).json({ message: "Email already registered." });
 
@@ -53,7 +52,8 @@ async function register(req, res) {
       name: name.trim(),
       email: emailLower,
       password, // Will be hashed by User model pre-save hook
-      role: role || "employee",
+      // Public signup must never accept a client-supplied privileged role.
+      role: "employee",
       phone: phone || "",
       createdBy: req.user?._id || null,
       tenantCompany: company.name,
@@ -67,7 +67,8 @@ async function register(req, res) {
     });
   } catch (error) {
     console.error("Registration error:", error);
-    return res.status(500).json({ message: error.message });
+    console.error("Authentication request failed:", error.message);
+    return res.status(500).json({ message: "Unable to complete authentication request." });
   }
 }
 
@@ -112,10 +113,12 @@ async function getMe(req, res) {
 async function changePassword(req, res) {
   try {
     const { oldPassword, newPassword } = req.body;
-    if (!oldPassword?.trim() || !newPassword?.trim()) {
-      return res.status(400).json({ message: "Old and new passwords are required." });
+    if (typeof oldPassword !== "string" || !oldPassword ||
+        typeof newPassword !== "string" || newPassword.length < 12 || newPassword.length > 128) {
+      return res.status(400).json({ message: "Current password and a new password of 12–128 characters are required." });
     }
     const user = await User.findById(req.user._id);
+    if (!user) return res.status(404).json({ message: "User not found." });
     const match = await user.comparePassword(oldPassword);
     if (!match) return res.status(401).json({ message: "Old password is incorrect." });
 
